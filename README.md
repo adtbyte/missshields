@@ -1,158 +1,129 @@
-Here is the professional `README.md` structured with clean `##` headings for your project:
+# Miss Shields
 
-```markdown
-# MISS SHIELDS: Sub-10ms Spatial-Spectral Interception Engine for Spaceborne Vision Payloads
+Miss Shields is a research prototype for image-frame analysis, risk scoring, and a small React dashboard. It combines local image statistics with optional NASA GIBS imagery and SatNOGS telemetry requests.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110.0-009688.svg)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/React-18.2-61DAFB.svg)](https://reactjs.org/)
-[![CCSDS Compliant](https://img.shields.io/badge/CCSDS-133.0--B--2-orange.svg)](https://public.ccsds.org/)
+> **Prototype notice:** This project has not been validated for satellite operations, flight use, or safety-critical decisions. The repository does not include a reproducible benchmark dataset or benchmark procedure, so latency, detection-rate, and false-alarm claims should not be interpreted as measured results.
 
----
+## What it currently does
 
-## Overview
+- Accepts a 512 × 512 image frame through the API and calculates an SSPI-style score from patch entropy variance, Laplacian variance, a high-pass filter response, and an edge-density adjustment.
+- Labels frames `CLEAN`, `SUSPICIOUS`, `TRANSIENT_SEU`, or `ADVERSARIAL_PATCH_ATTACK` using fixed thresholds and a short in-process history of risk scores.
+- Can optionally apply a one-level PyWavelets denoising pass to the image.
+- Exposes a live-feed endpoint that requests a configured NASA GIBS tile and SatNOGS telemetry. If the imagery request fails, the backend returns a synthetic fallback image.
+- Provides a React/Vite dashboard with generated test frames, analysis results, a risk chart, and audit entries.
 
-**Miss Shields** is an inline, zero-trust **Space Domain Awareness (SDA)** threat interception engine designed to protect Earth Observation (EO) satellite payloads—such as ISRO's **Cartosat-3** and **EOS-06** platforms—from physical adversarial patch attacks and cosmic radiation bit-flips (Single-Event Upsets).
+These are prototype heuristics, not validated adversarial-attack or radiation-event detectors. The risk label `TRANSIENT_SEU` is inferred from a single high score in the recent process history; it does not establish that radiation caused the event.
 
-Operating under a hard real-time latency budget of **$T_{\text{exec}} < 10.0\text{ ms}$**, Miss Shields evaluates an analytical **Spatial-Spectral Perturbation Index (SSPI)** ($S_{\text{SSPI}} \in [0, 100]$) using Discrete Wavelet Transform (2D DWT) $HH$ sub-band energy, patch-wise local Shannon entropy variance, and Laplacian spatial variance before passing frames downstream to onboard deep learning models.
+## Implementation notes and limitations
 
----
+- The analyzer's patch extraction is configured for a 512 × 512 frame divided into 16 × 16 patches. Use square 512 × 512 inputs.
+- The value reported as wavelet energy is currently calculated with separable OpenCV high-pass filters; it is not produced by a Discrete Wavelet Transform.
+- Terrain complexity uses Canny edge density and the standard deviation of patch entropies to adjust the score. These constants are hand-set and have not been calibrated against a labeled dataset.
+- The wavelet sanitizer uses `bior1.3` by default, applies soft thresholding to detail coefficients, and is optional.
+- The CCSDS parser extracts primary-header fields, but its `is_valid_crc` value is only a nonzero-CRC32 heuristic. It does not perform standards-compliant packet CRC validation. Treat the displayed telemetry fields as illustrative until the parser is corrected and tested against valid packets.
+- The NASA GIBS URL in the current implementation contains a fixed date, so it is not necessarily a current/live image. The endpoint can also return a synthetic placeholder when a request fails.
+- Metrics shown in the dashboard are not benchmark results; some dashboard counters start with demo values.
 
-## Key Architecture & Features
+## Risk-score calculation
 
-- **Sub-10ms Deterministic Interception Engine:** Bypasses resource-heavy black-box neural network detectors in favor of hard real-time signal processing algorithms.
-- **Adaptive Terrain Complexity Normalization ($T_c$):** Dynamically scales risk thresholds via Canny edge density to prevent false alarms over rocky, urban, or oceanic topographies.
-- **Temporal Cosmic SEU Disambiguation:** Differentiates single-frame transient radiation strikes from persistent, multi-pass adversarial cyber attacks using a 5-frame sliding window filter.
-- **2D DWT Wavelet Sanitizer:** Employs soft-thresholding on biorthogonal wavelet sub-bands (`bior1.3`) to strip high-frequency adversarial noise and sanitize contaminated payloads in real time.
-- **CCSDS Telemetry Header Parser:** Inspects binary telemetry packets according to **CCSDS 133.0-B-2** standards (6-byte Primary Header + CRC32 validation).
-- **Tactical Weyland-Yutani HUD Interface:** A React-based ground station dashboard featuring side-by-side payload inspection, real-time risk graphs, and live integrations with **NASA GIBS** Earth tiles and **SatNOGS** telemetry streams.
+The current implementation computes the score as a weighted sum of three capped terms. Here, $V_H$ is the variance of patch entropies, $V_L$ is the variance of the Laplacian response, $E_{HP}$ is the high-pass filter response energy, and $T_c$ is the terrain-complexity adjustment.
 
----
+$$
+S = \operatorname{clip}\left(
+35\min\left(\frac{V_L}{450T_c}, 1\right)
++ 30\min\left(\frac{V_H}{1.1T_c}, 1\right)
++ 35\min\left(\frac{E_{HP}}{180T_c}, 1\right),
+0, 100
+\right)
+$$
 
-## Mathematical Framework
+The terrain adjustment is calculated from edge density $\rho_{edge}$ and the standard deviation of patch entropy $\sigma_H$:
 
-Miss Shields computes the composite **Spatial-Spectral Perturbation Index (SSPI)** via three core mathematical indicators:
+$$
+T_c = \operatorname{clip}\left(1 + 2.5\rho_{edge} + 0.5\sigma_H, 1, 3\right)
+$$
 
-1. **High-Pass Diagonal Wavelet Energy ($E_{\text{HH}}$):**
-   $$E_{\text{HH}} = \frac{1}{M \times N} \sum_{i=1}^{M} \sum_{j=1}^{N} \left\vert{} HH(i, j) \right\vert{}^2$$
+These equations describe the code's current scoring heuristic; they do not imply a validated physical or security model.
 
-2. **Local Shannon Entropy Variance ($V_H$):**
-   $$H(P_k) = -\sum_{i=1}^{16} p(i) \log_2 p(i), \quad V_H = \frac{1}{K} \sum_{k=1}^{K} \left( H(P_k) - \bar{H} \right)^2$$
-
-3. **Adaptive Terrain Complexity ($T_c$):**
-   $$T_c = \text{clip}\left(1.0 + 2.5 \cdot \rho_{\text{edge}} + 0.5 \cdot \sigma_H, \,\, 1.0, \,\, 3.0\right)$$
-
-4. **Composite Risk Index ($S_{\text{SSPI}}$):**
-   $$S_{\text{SSPI}} = \text{clip}\left( 35 \cdot \min\left(\frac{\text{Var}_L}{450 \cdot T_c}, 1.0\right) + 30 \cdot \min\left(\frac{V_H}{1.1 \cdot T_c}, 1.0\right) + 35 \cdot \min\left(\frac{E_{\text{HH}}}{180 \cdot T_c}, 1.0\right), \,\, 0.0, \,\, 100.0 \right)$$
-
----
-
-## Repository Directory Structure
+## Repository layout
 
 ```text
 missshields/
 ├── backend/
 │   ├── api/
-│   │   ├── routes.py          # FastAPI REST endpoints (/analyze, /live-feed)
-│   │   └── schemas.py         # Pydantic request/response models
+│   │   ├── routes.py
+│   │   └── schemas.py
 │   ├── core/
-│   │   ├── ccsds_parser.py    # CCSDS 133.0-B-2 6-byte header inspector
-│   │   ├── denoiser.py        # PyWavelets 2D DWT soft-thresholding sanitizer
-│   │   ├── entropy_engine.py  # Core SSPI mathematical evaluation engine
-│   │   └── telemetry_fetcher.py # NASA GIBS & SatNOGS live stream fetcher
-│   └── main.py                # FastAPI application entry point
+│   │   ├── ccsds_parser.py
+│   │   ├── denoiser.py
+│   │   ├── entropy_engine.py
+│   │   └── telemetry_fetcher.py
+│   └── main.py
 ├── frontend/
-│   ├── public/
 │   ├── src/
-│   │   ├── App.jsx            # Tactical Weyland-Yutani HUD interface
-│   │   ├── index.css          # CRT styling directives
-│   │   └── main.jsx           # React DOM root
 │   ├── index.html
 │   ├── package.json
+│   ├── tailwind.config.js
 │   └── vite.config.js
 ├── pyproject.toml
-├── requirements.txt
-├── run_server.py              # Server execution script
+├── run_server.py
 └── README.md
-
 ```
 
----
+## Requirements
 
-## Quick Start & Installation
+- Python 3.10 or newer
+- Node.js 18 or newer and npm
 
-### Prerequisites
+The Python project metadata does not currently declare all imported runtime packages. Install the project dependencies and the additional `requests` and `PyWavelets` packages explicitly.
 
-* Python $\ge 3.10$
-* Node.js $\ge 18.0$ & `npm`
+## Run locally
 
-### 1. Backend Initialization
+### Backend
+
+From the repository root, create and activate a virtual environment, then install the packages and start the API:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -e . requests PyWavelets
+python run_server.py
+```
+
+On macOS or Linux, activate the environment with:
 
 ```bash
-# Clone the repository
-git clone [https://github.com/aditikulkarni/missshields.git](https://github.com/aditikulkarni/missshields.git)
-cd missshields
-
-# Create and activate Python virtual environment
-python -m venv venv
-# On Windows:
-venv\Scripts\activate
-# On Linux/macOS:
-source venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start the FastAPI server
-python run_server.py
-
+source .venv/bin/activate
 ```
 
-The server will run at `http://127.0.0.1:8001`. Interactive API documentation is available at `http://127.0.0.1:8001/docs`.
+The API listens on `http://127.0.0.1:8001`. Interactive API documentation is available at `http://127.0.0.1:8001/docs`.
 
-### 2. Frontend Initialization
+### Frontend
 
-Open a second terminal window:
+In a second terminal, from the repository root:
 
 ```bash
 cd frontend
-
-# Install Node modules
 npm install
-
-# Start the React Vite development server
 npm run dev
-
 ```
 
-Navigate to `http://localhost:5173` in your browser to launch the Tactical Ground Control Dashboard.
+Open `http://localhost:5173`. The frontend is configured to call the backend at `http://127.0.0.1:8001/api/v1`.
 
----
+## API endpoints
 
-## Experimental Performance Benchmarks
+The backend mounts these routes under `/api/v1`:
 
-| Metric / Parameter | Specification Target | Experimental Result | Benchmark Status |
-| --- | --- | --- | --- |
-| **Frame Resolution** | $512 \times 512$ (12-bit DN) | $512 \times 512$ RGB/Grayscale | Standardized |
-| **Execution Latency ($T_{\text{exec}}$)** | $< 10.0\text{ ms}$ | **$7.1\text{ ms} \pm 0.4\text{ ms}$** | **Meets Hard Real-Time** |
-| **False Alarm Rate ($\text{FAR}$)** | $< 1.5\%$ over urban/coastal terrain | **$0.8\%$** ($T_c$ active) | **Meets MIL-STD-810H** |
-| **Adversarial Detection Rate** | $> 95.0\%$ for FGSM/PGD ($\epsilon \ge 0.3$) | **$97.4\%$** | **Optimal** |
-| **SEU Disambiguation Accuracy** | $> 90.0\%$ single-frame isolation | **$93.2\%$** | **Optimal** |
+- `POST /api/v1/analyze` — analyze a base64-encoded image. Set `apply_sanitizer` to `true` to include the optional sanitized image in the response.
+- `GET /api/v1/live-feed` — request the configured GIBS tile and telemetry source, then analyze the returned or fallback image. The optional `apply_sanitizer=true` query parameter enables sanitization.
 
----
+## References
 
-## References (IEEE Format)
+The following publications provide background for some of the techniques explored by this prototype; their inclusion does not indicate compliance or validation:
 
-1. Consultative Committee for Space Data Systems (CCSDS), "Space Packet Protocol," *CCSDS Recommended Standard*, Publication 133.0-B-2, June 2020.
-2. I. Goodfellow, J. Shlens, and C. Szegedy, "Explaining and harnessing adversarial examples," in *Proc. Int. Conf. Learn. Represent. (ICLR)*, San Diego, CA, USA, 2015, pp. 1–11.
-3. A. Madry, A. Makelov, L. Schmidt, D. Tsipras, and A. Vladu, "Towards Deep Learning Models Resistant to Adversarial Attacks," in *Proc. Int. Conf. Learn. Represent. (ICLR)*, Vancouver, BC, Canada, 2018, pp. 1–18.
-4. S. Mallat, *A Wavelet Tour of Signal Processing: The Sparse Way*, 3rd ed. Burlington, MA, USA: Academic Press, 2008.
-5. C. E. Shannon, "A mathematical theory of communication," *Bell Syst. Tech. J.*, vol. 27, no. 3, pp. 379–423, Jul. 1948.
-6. D. L. Donoho and J. M. Johnstone, "Ideal spatial adaptation by wavelet shrinkage," *Biometrika*, vol. 81, no. 3, pp. 425–455, Dec. 1994.
-
-
-
-```
-
-```
+1. Consultative Committee for Space Data Systems (CCSDS), *Space Packet Protocol*, CCSDS Recommended Standard 133.0-B-2, June 2020.
+2. I. Goodfellow, J. Shlens, and C. Szegedy, “Explaining and harnessing adversarial examples,” in *Proc. International Conference on Learning Representations (ICLR)*, 2015.
+3. A. Madry et al., “Towards deep learning models resistant to adversarial attacks,” in *Proc. International Conference on Learning Representations (ICLR)*, 2018.
+4. S. Mallat, *A Wavelet Tour of Signal Processing: The Sparse Way*, 3rd ed. Academic Press, 2008.
+5. C. E. Shannon, “A mathematical theory of communication,” *Bell System Technical Journal*, vol. 27, no. 3, pp. 379–423, July 1948.
+6. D. L. Donoho and I. M. Johnstone, “Ideal spatial adaptation by wavelet shrinkage,” *Biometrika*, vol. 81, no. 3, pp. 425–455, 1994.
